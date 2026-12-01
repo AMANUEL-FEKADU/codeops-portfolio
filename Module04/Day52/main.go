@@ -1,6 +1,9 @@
 package main
 
-import "fmt"
+import (
+	"fmt"
+	"strconv"
+)
 
 // var number = 2500
 
@@ -26,9 +29,9 @@ func main() {
 	service := 200
 	tip := 25.50
 	fmt.Println(service + 90)
-	name := "ከበደ"
+	name := "ዶሮ ወጥ"
 	fmt.Println(len(name))
-	fmt.Println([]rune(name))
+	fmt.Println(len([]rune(name)))
 
 	fmt.Println(fname, " ", resturant)
 	fmt.Println(age, ":age ")
@@ -43,4 +46,33 @@ func main() {
 	wordck := "አበበ"
 	println("eng: ", len(wordCk))
 	println("Amh: ", len([]rune(wordck)))
+
+	//strcon  string conversion
+
+	qty,err:=strconv.Atoi("3x")
+	if err != nil{
+		fmt.Println("Error")
+	}else {	fmt.Println(qty)}
+    
+	text:=strconv.Itoa(56)
+	println(text+"Abeba")
+
+	rating,_:=strconv.ParseFloat("4.6",64)
+	fmt.Println(rating+5.4)
+	fmt.Printf("%T\n",rating)
+
+	//in santim
+	subTotal:=50500
+    var fee int
+	if subTotal <10000{
+		fee = 1000
+	
+
+	} else if subTotal >=10000 && subTotal<=25000 {
+		fee=2000
+	} else{
+		fee=5000
+	}
+
+		fmt.Println(fee)
 }

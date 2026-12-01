@@ -1,115 +1,82 @@
 package main
 
-// import "fmt"
-
-// var price int
-// var tip float64
-// var name string
-// var paid bool
-
-// var subtotal = 68500
-// var deliveryFee = 3000
-
-// var fee = int(float64(subtotal) * 5 / 100)
-// var total = subtotal + deliveryFee + fee
-
-// var Dishes = []string{"ሽሮ", "ዶሮ ወጥ ከአይብ እና እንቁላል ጋር ", "ጥብስ", "chicken", "wine"}
-// var areas = []string{"Bole", "Megenagna", "Kazanchis", "Addis Ketema", "Ayat"}
-// var subtotal = []int{10000, 30000, 60000}
-
-// func main() {
-// 	//q1
-// 	// fmt.Println("Yod Abysinnia")
-// 	// fmt.Println("Bole area")
-
-// 	//q2
-// 	// fmt.Printf("%v\n", price)
-// 	// fmt.Printf("%v\n", tip)
-// 	// fmt.Printf("%q\n", name)
-// 	// fmt.Printf("%v\n", paid)
-
-// 	// panic: assignment to entry in nil map
-// 	// var person map[string]string
-// 	// person["firstName"] = "Yod"
-
-// 	//q3
-// 	// fmt.Printf("Subtotal: ETB %.2f\n", float64(subtotal)/100)
-// 	// fmt.Printf("Fee: ETB%.2f\n", float64(fee)/100)
-// 	// fmt.Printf("Delivery Fee: ETB %.2f\n", float64(deliveryFee)/100)
-// 	// fmt.Printf("Total: ETB %.2f\n", float64(total)/100)
-
-// 	//q4
-// 	// for _, dish := range Dishes {
-// 	// 	fmt.Println(dish, "|bytes:", len(dish), " |runes:", len([]rune(dish)), " |is under 20 char:", len([]rune(dish)) <= 20)
-// 	// }
-
-// 	//q5
-// 	fmt.Printf("%-12s %-12s %-12s %-12s\n", "Area", "Subtotal", "Delivery", "Total")
-
-// 	for _, area := range areas {
-// 		for _, subtotal := range subtotal {
-// 			fee := 0
-
-// 			if subtotal < 50000 {
-// 				switch area {
-// 				case "Bole":
-// 					fee = 3000
-// 				case "Kazanchis":
-// 					fee = 3500
-// 				case "Addis Ketema":
-// 					fee = 4000
-// 				case "Megenagna":
-// 					fee = 4500
-// 				default:
-// 					fee = 5000
-// 				}
-// 			}
-
-// 			total := subtotal + fee
-// 			fmt.Printf("%-12s %-12.2f %-12.2f %-12.2f\n",
-// 				area, float64(subtotal)/100, float64(fee)/100, float64(total)/100)
-// 		}
-// 	}
-// }
-
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/menu"
 	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/order"
 )
 
+const version = "1.0.0"
+
+type config struct {
+	addr    string
+	env     string
+	origins []string // allowed CORS origins, from CORS_ORIGINS
+}
+
 type application struct {
-	logger *log.Logger
+	config config
+	logger *slog.Logger
 	dishes menu.DishReader
 	orders order.OrderStore
 }
 
+func getEnv(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
+}
+
+// @title Addis Eats API
+// @version 1.0
+// @description Food delivery API for Addis Ababa.
+// @host localhost:8080
+// @BasePath /
 func main() {
-	logger := log.New(os.Stdout, "", log.LstdFlags)
+	cfg := config{
+		addr: getEnv("API_ADDR", ":8080"),
+		env:  getEnv("ENV", "development"),
+	}
+	for _, o := range strings.Split(getEnv("CORS_ORIGINS", "http://localhost:3000"), ",") {
+		if o = strings.TrimSpace(o); o != "" {
+			cfg.origins = append(cfg.origins, o)
+		}
+	}
+
+	// text for a human in development, JSON for a machine everywhere else
+	var handler slog.Handler
+	if cfg.env == "development" {
+		handler = slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})
+	} else {
+		handler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
+	}
+	logger := slog.New(handler)
+
 	store := menu.NewMemoryStore()
 	app := &application{
+		config: cfg,
 		logger: logger,
 		dishes: store,
 		orders: order.NewMemoryStore(store),
 	}
 
-	addr := os.Getenv("API_ADDR")
-	if addr == "" {
-		addr = ":8080"
-	}
-
 	srv := &http.Server{
-		Addr:         addr,
+		Addr:         cfg.addr,
 		Handler:      app.routes(),
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  time.Minute,
 	}
 
-	logger.Printf("starting server on %s", addr)
-	logger.Fatal(srv.ListenAndServe())
+	logger.Info("starting server", "addr", cfg.addr, "env", cfg.env, "version", version)
+	if err := srv.ListenAndServe(); err != nil {
+		logger.Error("server failed", "err", err)
+		os.Exit(1)
+	}
 }
