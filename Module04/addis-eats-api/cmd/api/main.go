@@ -7,76 +7,89 @@ import (
 	"strings"
 	"time"
 
+
 	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/menu"
 	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/order"
+	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/auth"
+	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/user"
 )
-
-const version = "1.0.0"
 
 type config struct {
 	addr    string
 	env     string
-	origins []string // allowed CORS origins, from CORS_ORIGINS
+	origins []string
 }
 
 type application struct {
 	config config
-	logger *slog.Logger
+	logger *slog.Logger // Replaced *log.Logger with *slog.Logger [3, 26]
 	dishes menu.DishReader
-	orders order.OrderStore
+	orders order.Store
+	users  user.Store
+	tokens *auth.TokenService
 }
 
-func getEnv(key, def string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
-	}
-	return def
-}
-
-// @title Addis Eats API
-// @version 1.0
-// @description Food delivery API for Addis Ababa.
-// @host localhost:8080
-// @BasePath /
 func main() {
-	cfg := config{
-		addr: getEnv("API_ADDR", ":8080"),
-		env:  getEnv("ENV", "development"),
-	}
-	for _, o := range strings.Split(getEnv("CORS_ORIGINS", "http://localhost:3000"), ",") {
-		if o = strings.TrimSpace(o); o != "" {
-			cfg.origins = append(cfg.origins, o)
-		}
+	env := os.Getenv("ENV")
+	if env == "" {
+		env = "development"
 	}
 
-	// text for a human in development, JSON for a machine everywhere else
+	addr := os.Getenv("API_ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
+
+	rawOrigins := os.Getenv("CORS_ORIGINS")
+	if rawOrigins == "" {
+		rawOrigins = "http://localhost:3000"
+	}
+
+	jwtSecret := os.Getenv("JWT_SECRET")
+	if jwtSecret == "" {
+		jwtSecret = "supersecretjwtsecret"
+	}
+
+	// Configure slog Handler based on environment [6, 8]
 	var handler slog.Handler
-	if cfg.env == "development" {
+	if env == "development" {
 		handler = slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})
 	} else {
 		handler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
 	}
 	logger := slog.New(handler)
 
-	store := menu.NewMemoryStore()
 	app := &application{
-		config: cfg,
+		config: config{
+			addr:    addr,
+			env:     env,
+			origins: strings.Split(rawOrigins, ","),
+		},
 		logger: logger,
-		dishes: store,
-		orders: order.NewMemoryStore(store),
+		dishes: menu.NewMemoryStore(),
+		orders: order.NewMemoryStore(),
+		users:  user.NewMemoryStore(),
+		tokens: auth.NewTokenService(jwtSecret),
 	}
 
 	srv := &http.Server{
-		Addr:         cfg.addr,
+		Addr:         addr,
 		Handler:      app.routes(),
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 10 * time.Second,
 		IdleTimeout:  time.Minute,
 	}
 
-	logger.Info("starting server", "addr", cfg.addr, "env", cfg.env, "version", version)
+	// Startup log with structured attributes [28]
+	logger.Info(
+		"starting server",
+		"addr", addr,
+		"env", env,
+		"version", "1.0.0",
+	)
+
 	if err := srv.ListenAndServe(); err != nil {
-		logger.Error("server failed", "err", err)
+		logger.Error("server startup failed", "err", err)
 		os.Exit(1)
 	}
 }

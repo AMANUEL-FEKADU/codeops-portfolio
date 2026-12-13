@@ -4,8 +4,9 @@ import (
 	"errors"
 
 	"golang.org/x/crypto/bcrypt"
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/order"
 
+
+	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/order"
 )
 
 var ErrNotFound = errors.New("user not found")
@@ -36,4 +37,3 @@ type Store interface {
 	ByPhone(phone string) (User, error)
 	ByID(id string) (User, error)
 }
-

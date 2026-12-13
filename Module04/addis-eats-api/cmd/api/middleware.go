@@ -5,7 +5,11 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
+
+	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/auth"
+	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/user"
 )
 
 type contextKey string
@@ -13,6 +17,7 @@ type contextKey string
 const (
 	requestIDKey contextKey = "requestID"
 	loggerKey    contextKey = "logger"
+	userKey      contextKey = "user"
 )
 
 func requestIDFrom(r *http.Request) string {
@@ -40,17 +45,17 @@ func (sw *statusWriter) Write(b []byte) (int, error) {
 	return n, err
 }
 
+func authenticatedUserFrom(r *http.Request) (*auth.Claims, bool) {
+	claims, ok := r.Context().Value(userKey).(*auth.Claims)
+	return claims, ok
+}
+
 func (app *application) recoverPanic(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
 				w.Header().Set("Connection", "close")
-				// requestID runs inside us, so r has no id yet, but it already
-				// set the header on w. Rebuild the id and logger from that.
-				id := w.Header().Get("X-Request-Id")
-				ctx := context.WithValue(r.Context(), requestIDKey, id)
-				ctx = context.WithValue(ctx, loggerKey, app.logger.With("request_id", id))
-				app.serverError(w, r.WithContext(ctx), fmt.Errorf("panic: %v", rec))
+				app.serverError(w, r, fmt.Errorf("panic: %v", rec))
 			}
 		}()
 		next.ServeHTTP(w, r)
@@ -123,4 +128,49 @@ func (app *application) enableCORS(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// requireAuth validates JWT Bearer tokens on protected routes.
+func (app *application) requireAuth(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Vary", "Authorization")
+
+		authHeader := r.Header.Get("Authorization")
+		raw, ok := strings.CutPrefix(authHeader, "Bearer ")
+		if !ok || raw == "" {
+			app.invalidToken(w, r)
+			return
+		}
+
+		claims, err := app.tokens.VerifyAccessToken(raw)
+		if err != nil {
+			app.invalidToken(w, r)
+			return
+		}
+
+		ctx := context.WithValue(r.Context(), userKey, claims)
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+
+// requireRole constructs middleware that verifies user roles using a fail-closed allow-list.
+func (app *application) requireRole(roles ...user.Role) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			claims, ok := authenticatedUserFrom(r)
+			if !ok {
+				app.invalidToken(w, r)
+				return
+			}
+
+			// Fail closed: reject if claims role is not explicitly allowed.
+			if !slices.Contains(roles, user.Role(claims.Role)) {
+				app.forbidden(w, r)
+				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
 }

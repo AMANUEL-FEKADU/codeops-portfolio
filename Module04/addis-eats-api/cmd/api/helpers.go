@@ -55,13 +55,9 @@ func (app *application) badRequest(w http.ResponseWriter, msg string) {
 	writeError(w, http.StatusBadRequest, msg)
 }
 
-func (app *application) conflict(w http.ResponseWriter, msg string) {
-	writeError(w, http.StatusConflict, msg)
-}
-
 func readID(r *http.Request) (string, error) {
 	id := r.PathValue("id")
-	if id == "" || len(id) > 32 {
+	if id == "" || len(id) > 64 {
 		return "", errInvalidID
 	}
 	for _, c := range id {
