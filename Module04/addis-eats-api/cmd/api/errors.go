@@ -3,98 +3,62 @@ package main
 import (
 	"errors"
 	"net/http"
-	"runtime/debug"
 
-
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/menu"
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/order"
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/validator"
-
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/delivery"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/menu"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/order"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/user"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/validator"
 )
 
-func (app *application) serverError(w http.ResponseWriter, r *http.Request, err error) {
-	// Log full detail to stdout at Error level with stack trace [16, 17]
-	loggerFrom(r).Error(
-		"server error",
-		"err", err.Error(),
-		"method", r.Method,
-		"path", r.URL.Path,
-		"trace", string(debug.Stack()), // Stack trace attached ONLY at Error level [16, 17]
-	)
-	writeJSON(w, http.StatusInternalServerError, envelope{
-		"error": map[string]any{
-			"message":    "internal error",
-			"request_id": requestIDFrom(r),
-		},
-	})
+// handleError is the single door turning domain errors into HTTP status codes (Day 58 & 72).
+func (app *application) handleError(w http.ResponseWriter, err error) {
+	var vErr *validator.Error
+	switch {
+	case errors.As(err, &vErr):
+		app.failedValidation(w, vErr.Fields)
+	case errors.Is(err, menu.ErrNotFound), errors.Is(err, order.ErrNotFound), errors.Is(err, user.ErrNotFound):
+		app.notFound(w, "the requested resource was not found")
+	case errors.Is(err, delivery.ErrUnservedArea):
+		app.failedValidation(w, map[string]string{"area": "must be a served delivery area"})
+	case errors.Is(err, order.ErrStale):
+		app.failedValidation(w, map[string]string{"status": err.Error()})
+	default:
+		app.serverError(w, err)
+	}
 }
 
-func (app *application) failedValidation(w http.ResponseWriter, r *http.Request, fields map[string]string) {
-	// Client 4xx validation failures are logged at Info/Debug level, NOT Error [7, 18]
-	loggerFrom(r).Info("validation failed", "fields", fields)
+func (app *application) badRequest(w http.ResponseWriter, msg string) {
+	writeError(w, http.StatusBadRequest, msg)
+}
+
+func (app *application) notFound(w http.ResponseWriter, msg string) {
+	writeError(w, http.StatusNotFound, msg)
+}
+
+func (app *application) invalidCredentials(w http.ResponseWriter) {
+	writeError(w, http.StatusUnauthorized, "invalid credentials")
+}
+
+func (app *application) invalidToken(w http.ResponseWriter) {
+	writeError(w, http.StatusUnauthorized, "invalid or missing token")
+}
+
+func (app *application) forbidden(w http.ResponseWriter) {
+	writeError(w, http.StatusForbidden, "you do not have permission to access this route")
+}
+
+func (app *application) failedValidation(w http.ResponseWriter, fields map[string]string) {
 	writeJSON(w, http.StatusUnprocessableEntity, envelope{
 		"error": map[string]any{
 			"message":    "the request was not valid",
 			"fields":     fields,
-			"request_id": requestIDFrom(r),
+			"request_id": w.Header().Get("X-Request-Id"),
 		},
 	})
 }
 
-func (app *application) handleError(w http.ResponseWriter, r *http.Request, err error) {
-	var vErr *validator.Error
-	switch {
-	case errors.As(err, &vErr):
-		app.failedValidation(w, r, vErr.Fields)
-	case errors.Is(err, menu.ErrNotFound), errors.Is(err, order.ErrNotFound):
-		loggerFrom(r).Info("resource not found", "path", r.URL.Path)
-		writeJSON(w, http.StatusNotFound, envelope{
-			"error": map[string]any{
-				"message":    "resource not found",
-				"request_id": requestIDFrom(r),
-			},
-		})
-	case errors.Is(err, order.ErrIllegalTransition):
-		loggerFrom(r).Info("illegal state transition", "err", err.Error())
-		writeJSON(w, http.StatusConflict, envelope{
-			"error": map[string]any{
-				"message":    err.Error(),
-				"request_id": requestIDFrom(r),
-			},
-		})
-	default:
-		app.serverError(w, r, err)
-	}
-}
-
-func (app *application) invalidCredentials(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusUnauthorized, envelope{
-		"error": map[string]any{
-			"message":    "invalid credentials",
-			"request_id": requestIDFrom(r),
-		},
-	})
-}
-
-func (app *application) invalidToken(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("WWW-Authenticate", `Bearer realm="addis-eats-api"`)
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusUnauthorized, envelope{
-		"error": map[string]any{
-			"message":    "invalid or missing authentication token",
-			"request_id": requestIDFrom(r),
-		},
-	})
-}
-
-// forbidden emits HTTP 403 Forbidden envelopes when RBAC route permissions fail.
-func (app *application) forbidden(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusForbidden, envelope{
-		"error": map[string]any{
-			"message":    "you do not have permission to perform this action",
-			"request_id": requestIDFrom(r),
-		},
-	})
+func (app *application) serverError(w http.ResponseWriter, err error) {
+	app.logger.Printf("internal server error: request_id=%s err=%v", w.Header().Get("X-Request-Id"), err)
+	writeError(w, http.StatusInternalServerError, "internal server error")
 }

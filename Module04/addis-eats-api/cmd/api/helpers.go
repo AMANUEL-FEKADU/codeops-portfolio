@@ -1,68 +1,76 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log/slog"
+	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"unicode"
+
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/validator"
 )
 
-var errInvalidID = errors.New("invalid id format")
+const maxJSONBytes int64 = 1_048_576 // 1 MB (Day 55 & 63)
 
 type envelope map[string]any
 
-// loggerFrom retrieves the request-scoped *slog.Logger from context.
-// Safe fallback: Returns slog.Default() if context is missing a logger, avoiding nil pointer panics 
-func loggerFrom(r *http.Request) *slog.Logger {
-	if l, ok := r.Context().Value(loggerKey).(*slog.Logger); ok && l != nil {
-		return l
-	}
-	return slog.Default() // Never return nil 
-}
-
-func newID() string {
-	b := make([]byte, 16)
-	_, _ = rand.Read(b)
-	return hex.EncodeToString(b)
-}
-
+// writeJSON writes status and JSON body with Content-Type: application/json.
 func writeJSON(w http.ResponseWriter, status int, data envelope) {
-	js, err := json.Marshal(data)
+	b, err := json.Marshal(data)
 	if err != nil {
-		http.Error(w, `{"error":{"message":"internal error"}}`, http.StatusInternalServerError)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = w.Write([]byte(`{"error":{"message":"internal server error"}}`))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	w.Write(js)
+	_, _ = w.Write(b)
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
-	writeJSON(w, status, envelope{"error": map[string]string{"message": message}})
+	writeJSON(w, status, envelope{
+		"error": map[string]any{
+			"message":    message,
+			"request_id": w.Header().Get("X-Request-Id"),
+		},
+	})
 }
 
-func (app *application) notFound(w http.ResponseWriter, msg string) {
-	writeError(w, http.StatusNotFound, msg)
+// decodeJSON caps request body size, rejects unknown fields, and forbids trailing JSON.
+func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, maxJSONBytes)
+
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+
+	if err := dec.Decode(dst); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			return fmt.Errorf("body must not be larger than %d bytes", maxJSONBytes)
+		}
+		return errors.New("malformed JSON body")
+	}
+
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return errors.New("body must contain a single JSON object")
+	}
+	return nil
 }
 
-func (app *application) badRequest(w http.ResponseWriter, msg string) {
-	writeError(w, http.StatusBadRequest, msg)
-}
-
+// readID checks the {id} path parameter for sane length and characters (Day 56).
 func readID(r *http.Request) (string, error) {
 	id := r.PathValue("id")
-	if id == "" || len(id) > 64 {
-		return "", errInvalidID
+	if id == "" || len(id) > 32 {
+		return "", errors.New("invalid id")
 	}
 	for _, c := range id {
 		if !unicode.IsLetter(c) && !unicode.IsDigit(c) && c != '-' {
-			return "", errInvalidID
+			return "", errors.New("invalid id")
 		}
 	}
 	return id, nil
@@ -75,28 +83,62 @@ func readString(qs url.Values, key, def string) string {
 	return def
 }
 
-func readInt(qs url.Values, key string, defaultValue int) (int, error) {
-	v := qs.Get(key)
-	if v == "" {
-		return defaultValue, nil
+// readOptionalBool returns nil when absent so ?fasting=false differs from omitted (Day 72).
+func readOptionalBool(qs url.Values, key string, v *validator.Validator) *bool {
+	raw := qs.Get(key)
+	if raw == "" {
+		return nil
 	}
-	i, err := strconv.Atoi(v)
+	b, err := strconv.ParseBool(raw)
 	if err != nil {
-		return 0, err
+		v.AddError(key, "must be true or false")
+		return nil
 	}
-	return i, nil
+	return &b
 }
 
-func readBool(qs url.Values, key string) (value, ok bool) {
-	v := qs.Get(key)
-	if v == "" {
-		return false, false
+func readInt(qs url.Values, key string, def int, v *validator.Validator) int {
+	raw := qs.Get(key)
+	if raw == "" {
+		return def
 	}
-	b, err := strconv.ParseBool(v)
-	return b, err == nil
+	n, err := strconv.Atoi(raw)
+	if err != nil || n < 1 {
+		v.AddError(key, "must be a positive integer")
+		return def
+	}
+	return n
 }
 
-func readSort(qs url.Values, allowed []string, def string) (string, bool) {
-	v := readString(qs, "sort", def)
-	return v, slices.Contains(allowed, v)
+func clamp(n, minVal, maxVal int) int {
+	if n < minVal {
+		return minVal
+	}
+	if n > maxVal {
+		return maxVal
+	}
+	return n
+}
+
+func readSort(qs url.Values, allowed []string, def string, v *validator.Validator) string {
+	s := readString(qs, "sort", def)
+	if !slices.Contains(allowed, s) {
+		v.AddError("sort", "must be one of the supported sort fields")
+		return def
+	}
+	return s
+}
+
+// pageMeta computes pagination metadata in one helper for all list handlers (Day 72).
+func pageMeta(page, limit, total int) map[string]int {
+	totalPages := 0
+	if total > 0 {
+		totalPages = (total + limit - 1) / limit
+	}
+	return map[string]int{
+		"page":        page,
+		"limit":       limit,
+		"total":       total,
+		"total_pages": totalPages,
+	}
 }

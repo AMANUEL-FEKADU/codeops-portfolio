@@ -1,49 +1,113 @@
-### 1. Multiple Validation Failures (Expect 422 with 3 Field Errors)
-POST http://localhost:8080/v1/orders
+@base = http://localhost:8080
+
+### 1. Healthcheck (public -> 200)
+GET {{base}}/v1/healthcheck
+
+### 2. List dishes (public, fasting filter + paging -> 200)
+GET {{base}}/v1/dishes?fasting=true&sort=price&page=1&limit=5
+
+### 3. Show one dish (public -> 200)
+GET {{base}}/v1/dishes/d-1
+
+### 4. Login as customer Almaz (public -> 200)
+# @name loginCustomer
+POST {{base}}/v1/auth/login
 Content-Type: application/json
 
 {
-  "area": "Ayat",
-  "phone": "9112233",
-  "dish_ids": ["d1", "d1"]
-}
-
-# Expect: HTTP 422 Unprocessable Entity
-# Response:
-# {
-#   "error": {
-#     "message": "the request was not valid",
-#     "fields": {
-#       "area": "must be a served delivery area",
-#       "dish_ids": "must not contain duplicates",
-#       "phone": "must be a valid TeleBirr number"
-#     }
-#   }
-# }
-
-
-### 2. Normalised Phone Success (+251911223344 -> 0911223344)
-POST http://localhost:8080/v1/orders
-Content-Type: application/json
-
-{
-  "area": "Bole",
-  "phone": "+251911223344",
-  "dish_ids": ["d1", "d2"]
-}
-
-# Expect: HTTP 201 Created -> "phone": "0911223344"
-
-
-### 3. Unknown Dish ID (Expect 422 Unprocessable Entity)
-POST http://localhost:8080/v1/orders
-Content-Type: application/json
-
-{
-  "area": "Bole",
   "phone": "0911223344",
-  "dish_ids": ["d999"]
+  "password": "almaz-pass-123"
 }
 
-# Expect: HTTP 422 Unprocessable Entity
-# Response: {"error":{"fields":{"dish_ids":"dish d999 does not exist"},"message":"the request was not valid"}}
+### 5. Login with unknown phone (must match wrong password status/body/timing -> 401)
+POST {{base}}/v1/auth/login
+Content-Type: application/json
+
+{
+  "phone": "0999887766",
+  "password": "wrong-password"
+}
+
+### 6. Login as restaurant Kategna (public -> 200)
+# @name loginRestaurant
+POST {{base}}/v1/auth/login
+Content-Type: application/json
+
+{
+  "phone": "+251933445566",
+  "password": "kategna-pass-123"
+}
+
+### 7. Login as courier Dawit (public -> 200)
+# @name loginCourier
+POST {{base}}/v1/auth/login
+Content-Type: application/json
+
+{
+  "phone": "0922 33 44 55",
+  "password": "dawit-pass-123"
+}
+
+### 8. Place order as customer (customer -> 201)
+POST {{base}}/v1/orders
+Authorization: Bearer {{loginCustomer.response.body.data.access_token}}
+Content-Type: application/json
+
+{
+  "area": "Bole",
+  "items": [
+    { "dish_id": "d-1", "quantity": 2 },
+    { "dish_id": "d-4", "quantity": 1 }
+  ]
+}
+
+### 9. List orders scoped to customer (-> 200)
+GET {{base}}/v1/orders?page=1&limit=10
+Authorization: Bearer {{loginCustomer.response.body.data.access_token}}
+
+### 10. Attempt mass assignment on PATCH order (-> 400)
+PATCH {{base}}/v1/orders/o-seed-1
+Authorization: Bearer {{loginCustomer.response.body.data.access_token}}
+Content-Type: application/json
+
+{
+  "status": "cancelled",
+  "total_santim": 0
+}
+
+### 11. Attempt illegal transition on delivered order (-> 422)
+PATCH {{base}}/v1/orders/o-seed-2
+Authorization: Bearer {{loginCustomer.response.body.data.access_token}}
+Content-Type: application/json
+
+{
+  "status": "cancelled"
+}
+
+### 12. Customer tries restaurant-only route (-> 403)
+POST {{base}}/v1/dishes
+Authorization: Bearer {{loginCustomer.response.body.data.access_token}}
+Content-Type: application/json
+
+{
+  "name": "Unauthorized Dish",
+  "price_santim": 10000,
+  "is_fasting": true
+}
+
+### 13. Kategna tries editing Yod Abyssinia's dish (-> 404, not 403)
+PATCH {{base}}/v1/dishes/d-7
+Authorization: Bearer {{loginRestaurant.response.body.data.access_token}}
+Content-Type: application/json
+
+{
+  "price_santim": 15000
+}
+
+### 14. Refresh token rotation (-> 200 first time, 401 on reuse)
+POST {{base}}/v1/auth/refresh
+Content-Type: application/json
+
+{
+  "refresh_token": "{{loginCustomer.response.body.data.refresh_token}}"
+}

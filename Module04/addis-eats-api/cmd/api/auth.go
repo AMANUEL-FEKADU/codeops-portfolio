@@ -1,106 +1,163 @@
 package main
 
 import (
-	"encoding/json"
+	"context"
 	"net/http"
+	"time"
 
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/user"
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/auth"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/user"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/validator"
 )
 
 type loginRequest struct {
-	Phone    string `json:"phone" example:"0911223344"`
-	Password string `json:"password" example:"Customer123!"`
+	Phone    string `json:"phone"`
+	Password string `json:"password"`
+}
+
+func (in *loginRequest) Normalise() {
+	in.Phone = validator.NormalisePhone(in.Phone)
+}
+
+func (in loginRequest) Validate(v *validator.Validator) {
+	v.Check(in.Phone != "", "phone", "must be provided")
+	if in.Phone != "" {
+		v.Check(validator.Matches(in.Phone, validator.PhoneRx), "phone", "must be a valid TeleBirr number")
+	}
+	v.Check(in.Password != "", "password", "must be provided")
 }
 
 type refreshRequest struct {
-	RefreshToken string `json:"refresh_token" example:"a1b2c3d4e5f6..."`
+	RefreshToken string `json:"refresh_token"`
 }
 
-// @Summary User Login
-// @Description Authenticates user credentials and returns a short-lived access token paired with a long-lived refresh token.
+func (in refreshRequest) Validate(v *validator.Validator) {
+	v.Check(in.RefreshToken != "", "refresh_token", "must be provided")
+}
+
+func (app *application) issueTokenPair(ctx context.Context, u user.User) (auth.TokenPair, error) {
+	access, err := app.auth.NewAccessToken(u)
+	if err != nil {
+		return auth.TokenPair{}, err
+	}
+	rawRefresh, err := auth.NewRefreshToken()
+	if err != nil {
+		return auth.TokenPair{}, err
+	}
+	err = app.refresh.Save(ctx, auth.RefreshToken{
+		Hash:      auth.HashToken(rawRefresh),
+		UserID:    u.ID,
+		ExpiresAt: time.Now().Add(auth.RefreshTokenTTL),
+	})
+	if err != nil {
+		return auth.TokenPair{}, err
+	}
+
+	return auth.TokenPair{
+		AccessToken:  access,
+		TokenType:    "Bearer",
+		ExpiresIn:    int(auth.AccessTokenTTL.Seconds()),
+		RefreshToken: rawRefresh,
+	}, nil
+}
+
+// login uses a dummy bcrypt hash when the phone does not exist so unknown phone
+// and wrong password share status, body, and timing (Day 61).
+// login godoc
+// @Summary Log in
 // @Tags auth
-// @Accept json
-// @Produce json
-// @Param request body loginRequest true "User Credentials"
-// @Success 200 {object} envelope
-// @Failure 400 {object} ErrorResponse
-// @Failure 401 {object} ErrorResponse
+// @Param request body loginRequest true "Credentials"
+// @Success 200 {object} map[string]any
+// @Failure 400,401,422,429 {object} ErrorResponse
 // @Router /v1/auth/login [post]
 func (app *application) login(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1_048_576)
-
 	var in loginRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
-		app.badRequest(w, "malformed JSON payload")
+	if err := decodeJSON(w, r, &in); err != nil {
+		app.badRequest(w, err.Error())
 		return
 	}
 
-	req := &createOrderRequest{Phone: in.Phone}
-	req.Normalise()
-	phone := req.Phone
+	in.Normalise()
+	v := validator.New()
+	in.Validate(v)
+	if !v.Valid() {
+		app.failedValidation(w, v.Errors)
+		return
+	}
 
-	u, err := app.users.ByPhone(phone)
+	u, err := app.users.ByPhone(r.Context(), in.Phone)
 	if err != nil {
-		// Constant-time execution defense: Compare against dummy hash if user does not exist
-		_ = bcrypt.CompareHashAndPassword(user.DummyHash, []byte(in.Password))
-		app.invalidCredentials(w, r)
+		_ = bcrypt.CompareHashAndPassword(app.dummy, []byte(in.Password))
+		app.invalidCredentials(w)
 		return
 	}
 
 	if !u.PasswordMatches(in.Password) {
-		app.invalidCredentials(w, r)
+		app.invalidCredentials(w)
 		return
 	}
 
-	pair, err := app.tokens.GeneratePair(u)
+	pair, err := app.issueTokenPair(r.Context(), u)
 	if err != nil {
-		app.handleError(w, r, err)
+		app.serverError(w, err)
 		return
 	}
 
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, envelope{"data": pair})
+	writeJSON(w, http.StatusOK, envelope{
+		"data": map[string]any{
+			"access_token":  pair.AccessToken,
+			"token_type":    pair.TokenType,
+			"expires_in":    pair.ExpiresIn,
+			"refresh_token": pair.RefreshToken,
+			"user": map[string]string{
+				"id":   u.ID,
+				"role": string(u.Role),
+			},
+		},
+	})
 }
 
-// @Summary Refresh Access Token
-// @Description Rotates a single-use refresh token and returns a fresh access token pair.
+// refreshTokens rotates single-use refresh tokens (Day 61).
+// refreshTokens godoc
+// @Summary Rotate a refresh token
 // @Tags auth
-// @Accept json
-// @Produce json
-// @Param request body refreshRequest true "Refresh Token Payload"
-// @Success 200 {object} envelope
-// @Failure 400 {object} ErrorResponse
-// @Failure 401 {object} ErrorResponse
+// @Param request body refreshRequest true "Token"
+// @Success 200 {object} map[string]any
+// @Failure 400,401,422 {object} ErrorResponse
 // @Router /v1/auth/refresh [post]
-func (app *application) refresh(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 1_048_576)
-
+func (app *application) refreshTokens(w http.ResponseWriter, r *http.Request) {
 	var in refreshRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil || in.RefreshToken == "" {
-		app.badRequest(w, "refresh_token is required")
+	if err := decodeJSON(w, r, &in); err != nil {
+		app.badRequest(w, err.Error())
 		return
 	}
 
-	userID, err := app.tokens.RotateRefreshToken(in.RefreshToken)
-	if err != nil {
-		app.invalidCredentials(w, r)
+	v := validator.New()
+	in.Validate(v)
+	if !v.Valid() {
+		app.failedValidation(w, v.Errors)
 		return
 	}
 
-	u, err := app.users.ByID(userID)
-	if err != nil {
-		app.invalidCredentials(w, r)
+	hash := auth.HashToken(in.RefreshToken)
+	rt, err := app.refresh.Take(r.Context(), hash)
+	if err != nil || rt.ExpiresAt.Before(time.Now()) {
+		app.invalidCredentials(w)
 		return
 	}
 
-	pair, err := app.tokens.GeneratePair(u)
+	u, err := app.users.ByID(r.Context(), rt.UserID)
 	if err != nil {
-		app.handleError(w, r, err)
+		app.invalidCredentials(w)
+		return
+	}
+
+	pair, err := app.issueTokenPair(r.Context(), u)
+	if err != nil {
+		app.serverError(w, err)
 		return
 	}
 

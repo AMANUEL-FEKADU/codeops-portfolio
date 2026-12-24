@@ -2,126 +2,61 @@ package main
 
 import (
 	"context"
-	"fmt"
+	"net"
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/auth"
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/user"
+	"golang.org/x/time/rate"
+
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/auth"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/user"
 )
 
 type contextKey string
 
-const (
-	requestIDKey contextKey = "requestID"
-	loggerKey    contextKey = "logger"
-	userKey      contextKey = "user"
-)
+const userContextKey contextKey = "claims"
 
-func requestIDFrom(r *http.Request) string {
-	id, ok := r.Context().Value(requestIDKey).(string)
-	if !ok {
-		return "unknown"
-	}
-	return id
+func claimsFrom(r *http.Request) auth.Claims {
+	c, _ := r.Context().Value(userContextKey).(auth.Claims)
+	return c
 }
 
-type statusWriter struct {
-	http.ResponseWriter
-	status  int
-	written int
-}
-
-func (sw *statusWriter) WriteHeader(code int) {
-	sw.status = code
-	sw.ResponseWriter.WriteHeader(code)
-}
-
-func (sw *statusWriter) Write(b []byte) (int, error) {
-	n, err := sw.ResponseWriter.Write(b)
-	sw.written += n
-	return n, err
-}
-
-func authenticatedUserFrom(r *http.Request) (*auth.Claims, bool) {
-	claims, ok := r.Context().Value(userKey).(*auth.Claims)
-	return claims, ok
-}
-
+// recoverPanic catches panics on request goroutines so one bad request cannot crash the API.
 func (app *application) recoverPanic(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rec := recover(); rec != nil {
 				w.Header().Set("Connection", "close")
-				app.serverError(w, r, fmt.Errorf("panic: %v", rec))
+				app.logger.Printf("panic recovered: %v", rec)
+				writeError(w, http.StatusInternalServerError, "internal server error")
 			}
 		}()
 		next.ServeHTTP(w, r)
 	})
 }
 
-// requestID derives a logger carrying request_id and injects both into Context [8-10].
-func (app *application) requestID(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		id := r.Header.Get("X-Request-Id")
-		if id == "" {
-			id = newID()
-		} else if len(id) > 64 {
-			id = id[:64]
-		}
-		w.Header().Set("X-Request-Id", id)
-		// Create derived logger with request_id attribute [9, 10]
-		reqLogger := app.logger.With("request_id", id)
-		// Attach ID and derived logger to context [8, 10]
-		ctx := context.WithValue(r.Context(), requestIDKey, id)
-		ctx = context.WithValue(ctx, loggerKey, reqLogger)
-		next.ServeHTTP(w, r.WithContext(ctx))
-	})
-}
-
-// logRequest emits structured log records for completed requests [8, 13, 14].
-func (app *application) logRequest(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
-		next.ServeHTTP(sw, r)
-		// Skip/demote GET /v1/health logging to eliminate health-check noise [8, 15]
-		if r.URL.Path == "/v1/health" {
-			return
-		}
-		// Emit single structured record with constant message "request completed" [13, 14, 26]
-		loggerFrom(r).Info(
-			"request completed",
-			"method", r.Method,
-			"path", r.URL.Path,
-			"status", sw.status,
-			"duration_ms", time.Since(start).Milliseconds(), // Numeric duration, not formatted string [13, 14]
-			"bytes", sw.written,
-		)
-	})
-}
-
+// secureHeaders sets baseline response headers verified by the Day 63 security audit.
 func (app *application) secureHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Add("Vary", "Origin")
 		next.ServeHTTP(w, r)
 	})
 }
 
+// enableCORS only echoes Origin when it is an exact match in ALLOWED_ORIGINS (Day 63).
 func (app *application) enableCORS(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Add("Vary", "Origin")
 		origin := r.Header.Get("Origin")
-		if origin != "" && app.config.origins != nil && slices.Contains(app.config.origins, origin) {
+		if origin != "" && slices.Contains(app.cfg.AllowedOrigins, origin) {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
-				w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-Id")
-				w.Header().Set("Access-Control-Max-Age", "600")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PATCH, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -130,47 +65,113 @@ func (app *application) enableCORS(next http.Handler) http.Handler {
 	})
 }
 
-// requireAuth validates JWT Bearer tokens on protected routes.
+// requireAuth verifies Bearer HS256 JWTs and attaches claims to the request context (Day 61).
 func (app *application) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Add("Vary", "Authorization")
 
-		authHeader := r.Header.Get("Authorization")
-		raw, ok := strings.CutPrefix(authHeader, "Bearer ")
+		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 		if !ok || raw == "" {
-			app.invalidToken(w, r)
+			app.invalidToken(w)
 			return
 		}
 
-		claims, err := app.tokens.VerifyAccessToken(raw)
+		claims, err := app.auth.Verify(raw)
 		if err != nil {
-			app.invalidToken(w, r)
+			app.invalidToken(w)
 			return
 		}
 
-		ctx := context.WithValue(r.Context(), userKey, claims)
+		if i, ok := r.Context().Value(infoKey).(*requestInfo); ok {
+			i.userID = claims.Sub // for the request log line
+		}
+		ctx := context.WithValue(r.Context(), userContextKey, claims)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 
-
-// requireRole constructs middleware that verifies user roles using a fail-closed allow-list.
+// requireRole fails closed with 403 when claims are missing or role is not allowed (Day 62).
 func (app *application) requireRole(roles ...user.Role) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			claims, ok := authenticatedUserFrom(r)
-			if !ok {
-				app.invalidToken(w, r)
+			claims := claimsFrom(r)
+			if claims.Sub == "" || !slices.Contains(roles, claims.Role) {
+				app.forbidden(w)
 				return
 			}
-
-			// Fail closed: reject if claims role is not explicitly allowed.
-			if !slices.Contains(roles, user.Role(claims.Role)) {
-				app.forbidden(w, r)
-				return
-			}
-
 			next.ServeHTTP(w, r)
 		})
 	}
+}
+
+// Per-client token bucket rate limiter with idle eviction sweep (Day 63).
+type clientBucket struct {
+	limiter  *rate.Limiter
+	lastSeen time.Time
+}
+
+type clientLimiter struct {
+	mu      sync.Mutex
+	clients map[string]*clientBucket
+	perSec  rate.Limit
+	burst   int
+	keyFor  func(*http.Request) string // optional: how to identify the caller
+}
+
+func newClientLimiter(perSec rate.Limit, burst int) *clientLimiter {
+	return &clientLimiter{
+		clients: make(map[string]*clientBucket),
+		perSec:  perSec,
+		burst:   burst,
+	}
+}
+
+func (l *clientLimiter) sweep() {
+	for {
+		time.Sleep(time.Minute)
+		l.mu.Lock()
+		for k, b := range l.clients {
+			if time.Since(b.lastSeen) > 3*time.Minute {
+				delete(l.clients, k)
+			}
+		}
+		l.mu.Unlock()
+	}
+}
+
+func clientIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return r.RemoteAddr
+	}
+	return host
+}
+
+func (l *clientLimiter) middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		key := clientIP(r)
+		if c := claimsFrom(r); c.Sub != "" {
+			key = "u:" + c.Sub
+		}
+		if l.keyFor != nil {
+			key = l.keyFor(r)
+		}
+
+		l.mu.Lock()
+		b, found := l.clients[key]
+		if !found {
+			b = &clientBucket{limiter: rate.NewLimiter(l.perSec, l.burst)}
+			l.clients[key] = b
+		}
+		b.lastSeen = time.Now()
+		allowed := b.limiter.Allow()
+		l.mu.Unlock()
+
+		if !allowed {
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusTooManyRequests, "rate limit exceeded")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }

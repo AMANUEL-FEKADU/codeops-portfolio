@@ -2,76 +2,81 @@ package order
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
+
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/user"
 )
 
-// ErrIllegalTransition signals an invalid state machine progression.
-var ErrIllegalTransition = errors.New("illegal status transition")
-
-// Status uses Go's iota pattern to represent an enum set of state steps.
-type Status int
+// Status represents a step in the order lifecycle (Day 71 & 72).
+type Status string
 
 const (
-	StatusPlaced Status = iota
-	StatusPreparing
-	StatusDispatched
-	StatusDelivered
-	StatusCancelled
+	Pending   Status = "pending"
+	Accepted  Status = "accepted"
+	Preparing Status = "preparing"
+	OnTheWay  Status = "on_the_way"
+	Delivered Status = "delivered"
+	Cancelled Status = "cancelled"
 )
 
-// String satisfies fmt.Stringer to provide human-readable text representations.
+// AllStatuses lists the lifecycle states used in table tests.
+var AllStatuses = []Status{
+	Pending,
+	Accepted,
+	Preparing,
+	OnTheWay,
+	Delivered,
+	Cancelled,
+}
+
+// String implements fmt.Stringer.
 func (s Status) String() string {
-	switch s {
-	case StatusPlaced:
-		return "placed"
-	case StatusPreparing:
-		return "preparing"
-	case StatusDispatched:
-		return "dispatched"
-	case StatusDelivered:
-		return "delivered"
-	case StatusCancelled:
-		return "cancelled"
-	default:
-		return "unknown"
-	}
+	return string(s)
 }
 
-func ParseStatus(str string) (Status, error) {
-	switch str {
-	case "placed":
-		return StatusPlaced, nil
-	case "preparing":
-		return StatusPreparing, nil
-	case "dispatched":
-		return StatusDispatched, nil
-	case "delivered":
-		return StatusDelivered, nil
-	case "cancelled":
-		return StatusCancelled, nil
-	default:
-		return Status(-1), fmt.Errorf("invalid status string: %s", str)
+// ValidStatus reports whether raw matches a known order Status.
+func ValidStatus(s Status) bool {
+	for _, candidate := range AllStatuses {
+		if s == candidate {
+			return true
+		}
 	}
+	return false
 }
 
-// MarshalJSON satisfies json.Marshaler.
-// TEACHING NOTE: Without this method, Go would serialize `Status` as an integer (`0`, `1`, `2`).
-// Implementing `MarshalJSON` converts it to human-readable strings (`"placed"`, `"accepted"`) on the wire [7].
+// MarshalJSON encodes a Status as its string value.
 func (s Status) MarshalJSON() ([]byte, error) {
-	return json.Marshal(s.String())
+	return json.Marshal(string(s))
 }
 
-// UnmarshalJSON satisfies json.Unmarshaler to parse incoming JSON strings into `Status` enums.
-func (s *Status) UnmarshalJSON(b []byte) error {
-	var str string
-	if err := json.Unmarshal(b, &str); err != nil {
-		return err
+// UnmarshalJSON decodes a string into a Status.
+func (s *Status) UnmarshalJSON(data []byte) error {
+	var raw string
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("status must be a string")
 	}
-	st, err := ParseStatus(str)
-	if err != nil {
-		return err
-	}
-	*s = st
+	*s = Status(raw)
 	return nil
+}
+
+type transition struct {
+	from Status
+	to   Status
+	role user.Role
+}
+
+// allowed is deny-by-default: any missing transition returns false (Day 72).
+var allowed = map[transition]bool{
+	{Pending, Cancelled, user.RoleCustomer}:  true,
+	{Pending, Accepted, user.RoleRestaurant}: true,
+	// A restaurant rejects an order by cancelling it while it is still pending.
+	{Pending, Cancelled, user.RoleRestaurant}:  true,
+	{Accepted, Preparing, user.RoleRestaurant}: true,
+	{Preparing, OnTheWay, user.RoleCourier}:    true,
+	{OnTheWay, Delivered, user.RoleCourier}:    true,
+}
+
+// CanTransition reports whether role may move an order from -> to.
+func CanTransition(from, to Status, role user.Role) bool {
+	return allowed[transition{from: from, to: to, role: role}]
 }

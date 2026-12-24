@@ -1,6 +1,4 @@
-.PHONY: verify fmt vet test race api audit shutdown
-
-verify: fmt vet test race
+.PHONY: fmt vet build test race audit verify run
 
 fmt:
 	gofmt -l .
@@ -8,17 +6,19 @@ fmt:
 vet:
 	go vet ./...
 
+build:
+	go build ./...
+
 test:
 	go test ./...
 
 race:
 	go test -race ./...
 
-api:
-	newman run postman/addis-eats.json -e postman/local.json
-
 audit:
 	./scripts/audit.sh
 
-shutdown:
-	./scripts/shutdown_probe.sh
+verify: fmt vet build test race audit
+
+run:
+	go run -race ./cmd/api

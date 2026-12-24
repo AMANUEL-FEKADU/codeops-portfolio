@@ -2,12 +2,13 @@ package validator
 
 import "fmt"
 
-// Error allows internal domain packages to return field-level validation errors
-// without importing net/http or coupling to presentation layers [18, 19].
+// Error carries field-level validation failures across package boundaries
+// without importing net/http (Day 58).
 type Error struct {
 	Fields map[string]string
 }
 
+// Error implements the standard error interface.
 func (e *Error) Error() string {
 	return fmt.Sprintf("validation failed on %d field(s)", len(e.Fields))
 }

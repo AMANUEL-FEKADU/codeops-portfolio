@@ -1,0 +1,95 @@
+package main
+
+import (
+	"log/slog"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+
+
+	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/menu"
+	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/order"
+	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/auth"
+	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/user"
+)
+
+type config struct {
+	addr    string
+	env     string
+	origins []string
+}
+
+type application struct {
+	config config
+	logger *slog.Logger // Replaced *log.Logger with *slog.Logger [3, 26]
+	dishes menu.DishReader
+	orders order.Store
+	users  user.Store
+	tokens *auth.TokenService
+}
+
+func main() {
+	env := os.Getenv("ENV")
+	if env == "" {
+		env = "development"
+	}
+
+	addr := os.Getenv("API_ADDR")
+	if addr == "" {
+		addr = ":8080"
+	}
+
+	rawOrigins := os.Getenv("CORS_ORIGINS")
+	if rawOrigins == "" {
+		rawOrigins = "http://localhost:3000"
+	}
+
+	jwtSecret := os.Getenv("JWT_SECRET")
+	if jwtSecret == "" {
+		jwtSecret = "supersecretjwtsecret"
+	}
+
+	// Configure slog Handler based on environment [6, 8]
+	var handler slog.Handler
+	if env == "development" {
+		handler = slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelDebug})
+	} else {
+		handler = slog.NewJSONHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
+	}
+	logger := slog.New(handler)
+
+	app := &application{
+		config: config{
+			addr:    addr,
+			env:     env,
+			origins: strings.Split(rawOrigins, ","),
+		},
+		logger: logger,
+		dishes: menu.NewMemoryStore(),
+		orders: order.NewMemoryStore(),
+		users:  user.NewMemoryStore(),
+		tokens: auth.NewTokenService(jwtSecret),
+	}
+
+	srv := &http.Server{
+		Addr:         addr,
+		Handler:      app.routes(),
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 10 * time.Second,
+		IdleTimeout:  time.Minute,
+	}
+
+	// Startup log with structured attributes [28]
+	logger.Info(
+		"starting server",
+		"addr", addr,
+		"env", env,
+		"version", "1.0.0",
+	)
+
+	if err := srv.ListenAndServe(); err != nil {
+		logger.Error("server startup failed", "err", err)
+		os.Exit(1)
+	}
+}

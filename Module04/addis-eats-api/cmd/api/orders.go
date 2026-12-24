@@ -1,155 +1,209 @@
 package main
 
 import (
-	"encoding/json"
+	"errors"
 	"fmt"
-	"math"
 	"net/http"
-	"strings"
 
-
-
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/menu"
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/order"
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/delivery"
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/user"
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/validator"
-
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/delivery"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/menu"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/order"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/user"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/validator"
 )
 
-type createOrderRequest struct {
-	Area    string   `json:"area" example:"Bole"`
-	Phone   string   `json:"phone" example:"0911223344"`
-	DishIDs []string `json:"dish_ids" example:"d1,d2"`
+type orderItemRequest struct {
+	DishID   string `json:"dish_id"`
+	Quantity int    `json:"quantity"`
 }
 
-func (in *createOrderRequest) Normalise() {
-	in.Area = strings.TrimSpace(in.Area)
-	p := strings.NewReplacer(" ", "", "-", "").Replace(in.Phone)
-	p = strings.TrimPrefix(p, "+251")
-	if strings.HasPrefix(p, "251") {
-		p = strings.TrimPrefix(p, "251")
-	}
-	if !strings.HasPrefix(p, "0") && len(p) == 9 {
-		p = "0" + p
-	}
-	in.Phone = p
+type createOrderRequest struct {
+	Area  string             `json:"area"`
+	Items []orderItemRequest `json:"items"`
 }
 
 func (in createOrderRequest) Validate(v *validator.Validator) {
-	v.Check(in.Phone != "", "phone", "must be provided")
-	v.Check(validator.Matches(in.Phone, validator.PhoneRx), "phone", "must be a valid TeleBirr number")
 	v.Check(in.Area != "", "area", "must be provided")
-	v.Check(validator.In(in.Area, delivery.ServedAreas...), "area", "must be a served delivery area")
-	v.Check(len(in.DishIDs) > 0, "dish_ids", "must not be empty")
-	v.Check(len(in.DishIDs) <= 50, "dish_ids", "must not contain more than 50 items")
-	v.Check(validator.Unique(in.DishIDs), "dish_ids", "must not contain duplicates")
+	if in.Area != "" {
+		v.Check(validator.In(in.Area, delivery.ServedAreas...), "area", "must be a served delivery area")
+	}
+	v.Check(len(in.Items) > 0, "items", "must not be empty")
+	v.Check(len(in.Items) <= 50, "items", "must not contain more than 50 items")
+
+	for i, item := range in.Items {
+		v.Check(item.DishID != "", fmt.Sprintf("items[%d].dish_id", i), "must be provided")
+		v.Check(item.Quantity >= 1 && item.Quantity <= 20, fmt.Sprintf("items[%d].quantity", i), "must be between 1 and 20")
+	}
 }
 
-type patchOrderRequest struct {
-	Status *order.Status `json:"status" example:"preparing"`
+// updateOrderRequest only allows status — never total_santim or user_id (Day 63 & 73).
+type updateOrderRequest struct {
+	Status *string `json:"status"`
 }
 
-// @Summary Create food order
-// @Description Places a new food order. Restricted to customers. User identity is bound directly from verified JWT claims.
+func (in updateOrderRequest) Validate(v *validator.Validator) {
+	v.Check(in.Status != nil && *in.Status != "", "status", "must be provided")
+	if in.Status != nil && *in.Status != "" {
+		v.Check(order.ValidStatus(order.Status(*in.Status)), "status", "must be a valid order status")
+	}
+}
+
+// createOrder godoc
+// @Summary Place an order
 // @Tags orders
-// @Accept json
-// @Produce json
 // @Security bearerAuth
-// @Param request body createOrderRequest true "Order Placement Payload"
-// @Success 201 {object} OrderResponse
-// @Failure 400 {object} ErrorResponse
-// @Failure 401 {object} ErrorResponse
-// @Failure 403 {object} ErrorResponse
-// @Failure 422 {object} ValidationErrorResponse
+// @Param request body createOrderRequest true "Order"
+// @Success 201 {object} order.Order
+// @Failure 400,401,403,422,429 {object} ErrorResponse
 // @Router /v1/orders [post]
 func (app *application) createOrder(w http.ResponseWriter, r *http.Request) {
-	claims, ok := authenticatedUserFrom(r)
-	if !ok {
-		app.invalidToken(w, r)
-		return
-	}
-
-	r.Body = http.MaxBytesReader(w, r.Body, 1_048_576)
-
 	var in createOrderRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
-		app.badRequest(w, "malformed JSON payload or unknown field")
+	if err := decodeJSON(w, r, &in); err != nil {
+		app.badRequest(w, err.Error())
 		return
 	}
-
-	in.Normalise()
 
 	v := validator.New()
 	in.Validate(v)
 	if !v.Valid() {
-		app.failedValidation(w, r, v.Errors)
+		app.failedValidation(w, v.Errors)
 		return
 	}
 
-	items := make([]menu.Dish, 0, len(in.DishIDs))
-	vErr := &validator.Error{Fields: make(map[string]string)}
-	for _, id := range in.DishIDs {
-		d, err := app.dishes.ByID(id)
+	claims := claimsFrom(r)
+	items := make([]order.OrderItem, 0, len(in.Items))
+	restaurantID := ""
+
+	for i, reqItem := range in.Items {
+		d, err := app.dishes.ByID(r.Context(), reqItem.DishID)
 		if err != nil {
-			vErr.Fields["dish_ids"] = fmt.Sprintf("dish %s does not exist", id)
-			app.handleError(w, r, vErr)
+			if errors.Is(err, menu.ErrNotFound) {
+				v.AddError(fmt.Sprintf("items[%d].dish_id", i), "unknown dish")
+				continue
+			}
+			app.handleError(w, err)
 			return
 		}
-		items = append(items, d)
+		if !d.IsAvailable {
+			v.AddError(fmt.Sprintf("items[%d].dish_id", i), "dish is currently unavailable")
+			continue
+		}
+		if restaurantID == "" {
+			restaurantID = d.RestaurantID
+		} else if d.RestaurantID != restaurantID {
+			v.AddError(fmt.Sprintf("items[%d].dish_id", i), "all items must belong to the same restaurant")
+			continue
+		}
+		items = append(items, order.OrderItem{
+			DishID:     d.ID,
+			Name:       d.Name,
+			Quantity:   reqItem.Quantity,
+			UnitSantim: d.PriceSantim,
+		})
+	}
+	if !v.Valid() {
+		app.failedValidation(w, v.Errors)
+		return
 	}
 
-	// Payload Disintentification: Use claims.Subject as the owner ID instead of trusting body payloads
-	o := order.New(claims.Subject, in.Area, string(in.Phone), items)
-	loggerFrom(r).Info("order created", "user_id", claims.Subject)
-
-	_, err := o.ComputeTotal()
+	o, err := order.NewOrder(claims.Sub, restaurantID, in.Area, items)
 	if err != nil {
-		app.handleError(w, r, err)
+		app.handleError(w, err)
 		return
 	}
 
-	if err := app.orders.Create(&o); err != nil {
-		app.handleError(w, r, err)
+	if err := app.orders.Create(r.Context(), o); err != nil {
+		app.handleError(w, err)
 		return
 	}
+
+	app.sendConfirmation(r, o)
 
 	w.Header().Set("Location", "/v1/orders/"+o.ID)
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusCreated, envelope{"data": o})
 }
 
-// @Summary Fetch order details
-// @Description Fetches order details by ID. Enforces BOLA protection; unowned orders return 404 Not Found to prevent ID enumeration.
+// listOrders scopes the query by token role (never from query parameters) — Day 72.
+// listOrders godoc
+// @Summary List your orders
 // @Tags orders
-// @Produce json
 // @Security bearerAuth
-// @Param id path string true "Order ID"
-// @Success 200 {object} OrderResponse
-// @Failure 401 {object} ErrorResponse
-// @Failure 404 {object} ErrorResponse
-// @Router /v1/orders/{id} [get]
-func (app *application) showOrder(w http.ResponseWriter, r *http.Request) {
-	claims, ok := authenticatedUserFrom(r)
-	if !ok {
-		app.invalidToken(w, r)
+// @Param status query string false "Status"
+// @Param page query int false "Page"
+// @Param limit query int false "Max 100"
+// @Success 200 {object} map[string]any
+// @Failure 401,422 {object} ErrorResponse
+// @Router /v1/orders [get]
+func (app *application) listOrders(w http.ResponseWriter, r *http.Request) {
+	qs := r.URL.Query()
+	v := validator.New()
+
+	f := order.Filter{}
+	if rawStatus := qs.Get("status"); rawStatus != "" {
+		st := order.Status(rawStatus)
+		if !order.ValidStatus(st) {
+			v.AddError("status", "must be a valid order status")
+		} else {
+			f.Status = &st
+		}
+	}
+
+	page := readInt(qs, "page", 1, v)
+	limit := clamp(readInt(qs, "limit", 20, v), 1, 100)
+	if !v.Valid() {
+		app.failedValidation(w, v.Errors)
 		return
 	}
 
+	claims := claimsFrom(r)
+	switch claims.Role {
+	case user.RoleCustomer:
+		f.UserID = claims.Sub
+	case user.RoleCourier:
+		f.CourierID = claims.Sub
+	case user.RoleRestaurant:
+		f.RestaurantID = claims.Sub
+	default:
+		app.forbidden(w)
+		return
+	}
+
+	orders, total, err := app.orders.Page(r.Context(), f, page, limit)
+	if err != nil {
+		app.handleError(w, err)
+		return
+	}
+
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, envelope{
+		"data": orders,
+		"meta": pageMeta(page, limit, total),
+	})
+}
+
+// showOrder godoc
+// @Summary Fetch one order
+// @Tags orders
+// @Security bearerAuth
+// @Param id path string true "ID"
+// @Success 200 {object} order.Order
+// @Failure 401,404 {object} ErrorResponse
+// @Router /v1/orders/{id} [get]
+func (app *application) showOrder(w http.ResponseWriter, r *http.Request) {
 	id, err := readID(r)
 	if err != nil {
 		app.notFound(w, "order not found")
 		return
 	}
 
-	o, err := app.orders.ByID(id)
+	o, err := app.orders.ByID(r.Context(), id)
 	if err != nil {
-		app.notFound(w, "order not found")
+		app.handleError(w, err)
 		return
 	}
 
-	// BOLA Check: Return 404 Not Found (NOT 403) when an unowned resource is requested.
+	claims := claimsFrom(r)
 	if !app.canView(claims, o) {
 		app.notFound(w, "order not found")
 		return
@@ -159,131 +213,68 @@ func (app *application) showOrder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, envelope{"data": o})
 }
 
-// @Summary List orders
-// @Description Returns a paginated list of orders. Scopes results automatically based on JWT caller identity.
+// updateOrder enforces existence (404), ownership (404), and legality (422) in that order (Day 72).
+// updateOrder godoc
+// @Summary Change an order status
 // @Tags orders
-// @Produce json
 // @Security bearerAuth
-// @Param status query string false "Filter by order status"
-// @Param page query int false "Page number" default(1)
-// @Param limit query int false "Page size" default(20)
-// @Success 200 {object} DishListResponse
-// @Failure 401 {object} ErrorResponse
-// @Router /v1/orders [get]
-func (app *application) listOrders(w http.ResponseWriter, r *http.Request) {
-	claims, ok := authenticatedUserFrom(r)
-	if !ok {
-		app.invalidToken(w, r)
-		return
-	}
-
-	qs := r.URL.Query()
-
-	page, err := readInt(qs, "page", 1)
-	if err != nil || page < 1 {
-		app.badRequest(w, "page must be a positive integer")
-		return
-	}
-
-	limit, err := readInt(qs, "limit", 20)
-	if err != nil || limit < 1 {
-		app.badRequest(w, "limit must be a positive integer")
-		return
-	}
-	limit = min(limit, 100)
-
-	f := order.Filter{
-		Status: readString(qs, "status", ""),
-	}
-
-	// Token-driven Collection Scoping: Set filter context from JWT subject claims
-	switch user.Role(claims.Role) {
-	case user.RoleCustomer:
-		f.UserID = claims.Subject
-	case user.RoleCourier:
-		f.CourierID = claims.Subject
-	}
-
-	orders, total, err := app.orders.Page(f, page, limit)
-	if err != nil {
-		app.handleError(w, r, err)
-		return
-	}
-
-	pages := int(math.Ceil(float64(total) / float64(limit)))
-	if pages == 0 {
-		pages = 1
-	}
-
-	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, envelope{
-		"data": orders,
-		"meta": map[string]any{
-			"page":  page,
-			"limit": limit,
-			"total": total,
-			"pages": pages,
-		},
-	})
-}
-
-// @Summary Update order status
-// @Description Updates order status. Evaluates state transitions and object ownership.
-// @Tags orders
-// @Accept json
-// @Produce json
-// @Security bearerAuth
-// @Param id path string true "Order ID"
-// @Param request body patchOrderRequest true "Status Patch Payload"
-// @Success 200 {object} OrderResponse
-// @Failure 400 {object} ErrorResponse
-// @Failure 401 {object} ErrorResponse
-// @Failure 404 {object} ErrorResponse
-// @Failure 409 {object} ErrorResponse
+// @Param id path string true "ID"
+// @Param request body updateOrderRequest true "Status"
+// @Success 200 {object} order.Order
+// @Failure 400,401,404,422 {object} ErrorResponse
 // @Router /v1/orders/{id} [patch]
-func (app *application) patchOrder(w http.ResponseWriter, r *http.Request) {
-	claims, ok := authenticatedUserFrom(r)
-	if !ok {
-		app.invalidToken(w, r)
-		return
-	}
-
+func (app *application) updateOrder(w http.ResponseWriter, r *http.Request) {
 	id, err := readID(r)
 	if err != nil {
 		app.notFound(w, "order not found")
 		return
 	}
 
-	o, err := app.orders.ByID(id)
-	if err != nil {
-		app.notFound(w, "order not found")
+	var in updateOrderRequest
+	if err := decodeJSON(w, r, &in); err != nil {
+		app.badRequest(w, err.Error())
 		return
 	}
 
+	v := validator.New()
+	in.Validate(v)
+	if !v.Valid() {
+		app.failedValidation(w, v.Errors)
+		return
+	}
+
+	o, err := app.orders.ByID(r.Context(), id)
+	if err != nil {
+		app.handleError(w, err)
+		return
+	}
+
+	claims := claimsFrom(r)
 	if !app.canModify(claims, o) {
 		app.notFound(w, "order not found")
 		return
 	}
 
-	var in patchOrderRequest
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&in); err != nil {
-		app.badRequest(w, "malformed JSON payload")
+	next := order.Status(*in.Status)
+	if !order.CanTransition(o.Status, next, claims.Role) {
+		app.failedValidation(w, map[string]string{
+			"status": fmt.Sprintf("cannot move from %s to %s", o.Status, next),
+		})
 		return
 	}
 
-	if in.Status == nil {
-		app.failedValidation(w, r, map[string]string{"status": "must be provided"})
-		return
+	// The design has no assignment endpoint, so accepting an order assigns the courier.
+	courier := ""
+	if next == order.Accepted {
+		courier = app.courierID
 	}
-
-	updatedOrder, err := app.orders.UpdateStatus(id, *in.Status)
+	updated, err := app.orders.SetStatus(r.Context(), o.ID, o.Status, next, courier)
 	if err != nil {
-		app.handleError(w, r, err)
+		app.handleError(w, err)
 		return
 	}
 
+	app.publishStatus(updated) // only after the change is saved
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, envelope{"data": updatedOrder})
+	writeJSON(w, http.StatusOK, envelope{"data": updated})
 }

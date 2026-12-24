@@ -1,52 +1,44 @@
 package main
 
 import (
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/auth"
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/order"
-	"github.com/Amanuel-Fekadu/codeops-portfolio/Module04/addis-eats-api/internal/user"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/auth"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/menu"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/order"
+	"github.com/AMANUEL-FEKADU/codeops-portfolio/Module04/addis-eats-api/internal/user"
 )
 
-// canView evaluates object-level read permissions (Gate 3 - BOLA Defense).
-//
-// Student Teaching Note:
-// - Customer: Can only view an order if they created it (o.UserID == claims.Subject).
-// - Courier: Can view an order if assigned to them or if unassigned (available for pickup).
-// - Restaurant: Has platform-wide visibility to inspect active orders.
-func (app *application) canView(claims *auth.Claims, o order.Order) bool {
-	if claims == nil {
-		return false
-	}
-
-	switch user.Role(claims.Role) {
+// canView reports whether c may read order o (Day 62 & 72).
+// Pure and deny-by-default so any future role starts with no access.
+func (app *application) canView(c auth.Claims, o order.Order) bool {
+	switch c.Role {
 	case user.RoleCustomer:
-		return o.UserID == claims.Subject
+		return o.UserID == c.Sub
 	case user.RoleCourier:
-		return o.CourierID == claims.Subject || o.CourierID == ""
+		return o.CourierID == c.Sub
 	case user.RoleRestaurant:
-		return true
-	default:
-		return false
+		return o.RestaurantID == c.Sub
 	}
+	return false
 }
 
-// canModify evaluates object-level write permissions (Gate 3 - BOLA Defense).
-//
-// - Courier: Can update workflow status for assigned or unassigned orders.
-// - Restaurant: Can update status for any order.
-// - Customer: Can only cancel their own order while it is still in the 'placed' status.
-func (app *application) canModify(claims *auth.Claims, o order.Order) bool {
-	if claims == nil {
-		return false
-	}
-
-	switch user.Role(claims.Role) {
-	case user.RoleCourier:
-		return o.CourierID == claims.Subject || o.CourierID == ""
-	case user.RoleRestaurant:
-		return true
+// canModify reports whether c may change order o.
+// Kept separate from canView so rules can evolve independently (Day 72).
+func (app *application) canModify(c auth.Claims, o order.Order) bool {
+	switch c.Role {
 	case user.RoleCustomer:
-		return o.UserID == claims.Subject && o.Status == order.StatusPlaced
-	default:
+		return o.UserID == c.Sub
+	case user.RoleCourier:
+		return o.CourierID == c.Sub
+	case user.RoleRestaurant:
+		return o.RestaurantID == c.Sub
+	}
+	return false
+}
+
+// canModifyDish reports whether c owns dish d (Day 62 & 64).
+func (app *application) canModifyDish(c auth.Claims, d menu.Dish) bool {
+	if c.Role != user.RoleRestaurant {
 		return false
 	}
+	return d.RestaurantID == c.Sub
 }

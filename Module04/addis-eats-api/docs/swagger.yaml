@@ -1,254 +1,613 @@
+basePath: /
 definitions:
-  main.DishListResponse:
-    properties:
-      data:
-        items:
-          $ref: '#/definitions/menu.Dish'
-        type: array
-      meta:
-        additionalProperties: {}
-        type: object
-    type: object
-  main.DishResponse:
-    properties:
-      data:
-        $ref: '#/definitions/menu.Dish'
-    type: object
   main.ErrorResponse:
     properties:
       error:
-        additionalProperties:
-          type: string
+        properties:
+          fields:
+            additionalProperties:
+              type: string
+            type: object
+          message:
+            type: string
+          request_id:
+            type: string
         type: object
     type: object
-  main.OrderResponse:
+  main.createDishRequest:
     properties:
-      data:
-        $ref: '#/definitions/order.Order'
-    type: object
-  main.ValidationErrorResponse:
-    properties:
-      error:
-        additionalProperties: {}
-        type: object
-    type: object
-  main.createOrderRequest:
-    properties:
-      area:
-        type: string
-      dish_ids:
-        items:
-          type: string
-        type: array
-      phone:
-        type: string
-    type: object
-  main.patchOrderRequest:
-    properties:
-      status:
-        $ref: '#/definitions/order.Status'
-    type: object
-  menu.Dish:
-    properties:
-      id:
-        type: string
       is_fasting:
         type: boolean
       name:
         type: string
       price_santim:
-        description: Money is represented in integer santim to avoid floating-point
-          errors
         type: integer
+    type: object
+  main.createOrderRequest:
+    properties:
+      area:
+        type: string
+      items:
+        items:
+          $ref: '#/definitions/main.orderItemRequest'
+        type: array
+    type: object
+  main.loginRequest:
+    properties:
+      password:
+        type: string
+      phone:
+        type: string
+    type: object
+  main.orderItemRequest:
+    properties:
+      dish_id:
+        type: string
+      quantity:
+        type: integer
+    type: object
+  main.patchDishRequest:
+    properties:
+      is_available:
+        type: boolean
+      is_fasting:
+        type: boolean
+      name:
+        type: string
+      price_santim:
+        type: integer
+    type: object
+  main.refreshRequest:
+    properties:
+      refresh_token:
+        type: string
+    type: object
+  main.updateOrderRequest:
+    properties:
+      status:
+        type: string
+    type: object
+  menu.Dish:
+    properties:
+      id:
+        type: string
+      image_url:
+        type: string
+      is_available:
+        type: boolean
+      is_fasting:
+        type: boolean
+      name:
+        type: string
+      price_santim:
+        type: integer
+      restaurant_id:
+        type: string
     type: object
   order.Order:
     properties:
       area:
         type: string
+      courier_id:
+        type: string
+      created_at:
+        type: string
+      delivery_santim:
+        type: integer
       id:
         type: string
       items:
         items:
-          $ref: '#/definitions/menu.Dish'
+          $ref: '#/definitions/order.OrderItem'
         type: array
-      phone:
+      restaurant_id:
         type: string
-      placed_at:
-        type: string
+      service_santim:
+        type: integer
       status:
-        allOf:
-        - $ref: '#/definitions/order.Status'
-        description: Custom enum type with custom JSON marshaling
+        $ref: '#/definitions/order.Status'
+      subtotal_santim:
+        type: integer
       total_santim:
-        description: Money remains integer santim across calculation and output
+        type: integer
+      updated_at:
+        type: string
+      user_id:
+        type: string
+    type: object
+  order.OrderItem:
+    properties:
+      dish_id:
+        type: string
+      name:
+        type: string
+      quantity:
+        type: integer
+      unit_santim:
         type: integer
     type: object
   order.Status:
     enum:
-    - 0
-    - 1
-    - 2
-    - 3
-    - 4
-    type: integer
+    - pending
+    - accepted
+    - preparing
+    - on_the_way
+    - delivered
+    - cancelled
+    type: string
     x-enum-varnames:
-    - StatusPlaced
-    - StatusAccepted
-    - StatusCooking
-    - StatusOnTheWay
-    - StatusDelivered
+    - Pending
+    - Accepted
+    - Preparing
+    - OnTheWay
+    - Delivered
+    - Cancelled
 info:
   contact: {}
+  description: Food delivery API for Addis Ababa. All money is integer santim.
+  title: Addis Eats API
+  version: "1.0"
 paths:
-  /v1/dishes:
-    get:
-      description: Returns a paginated, filterable list of menu items.
-      parameters:
-      - description: Filter by fasting status
-        in: query
-        name: fasting
-        type: boolean
-      - default: name
-        description: Sort field (name, -name, price, -price)
-        in: query
-        name: sort
-        type: string
-      - default: 1
-        description: Page number
-        in: query
-        name: page
-        type: integer
-      - default: 20
-        description: Page size
-        in: query
-        name: limit
-        type: integer
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/main.DishListResponse'
-        "400":
-          description: Bad Request
-          schema:
-            $ref: '#/definitions/main.ErrorResponse'
-      summary: List dishes
-      tags:
-      - dishes
-  /v1/dishes/{id}:
-    get:
-      description: Fetch details of a specific dish by ID.
-      parameters:
-      - description: Dish ID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/main.DishResponse'
-        "404":
-          description: Not Found
-          schema:
-            $ref: '#/definitions/main.ErrorResponse'
-      summary: Fetch single dish
-      tags:
-      - dishes
-  /v1/orders:
+  /v1/auth/login:
     post:
-      consumes:
-      - application/json
-      description: Places a new food order for delivery in served areas.
       parameters:
-      - description: Order Details
+      - description: Credentials
         in: body
         name: request
         required: true
         schema:
-          $ref: '#/definitions/main.createOrderRequest'
-      produces:
-      - application/json
+          $ref: '#/definitions/main.loginRequest'
       responses:
-        "201":
-          description: Created
+        "200":
+          description: OK
           schema:
-            $ref: '#/definitions/main.OrderResponse'
+            additionalProperties: true
+            type: object
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "401":
+          description: Unauthorized
           schema:
             $ref: '#/definitions/main.ErrorResponse'
         "422":
           description: Unprocessable Entity
           schema:
-            $ref: '#/definitions/main.ValidationErrorResponse'
-      summary: Create food order
-      tags:
-      - orders
-  /v1/orders/{id}:
-    get:
-      description: Retrieves an existing order by ID.
-      parameters:
-      - description: Order ID
-        in: path
-        name: id
-        required: true
-        type: string
-      produces:
-      - application/json
-      responses:
-        "200":
-          description: OK
-          schema:
-            $ref: '#/definitions/main.OrderResponse'
-        "404":
-          description: Not Found
+            $ref: '#/definitions/main.ErrorResponse'
+        "429":
+          description: Too Many Requests
           schema:
             $ref: '#/definitions/main.ErrorResponse'
-      summary: Fetch order details
+      summary: Log in
       tags:
-      - orders
-    patch:
-      consumes:
-      - application/json
-      description: Updates the workflow status of an active order.
+      - auth
+  /v1/auth/refresh:
+    post:
       parameters:
-      - description: Order ID
-        in: path
-        name: id
-        required: true
-        type: string
-      - description: Status Patch
+      - description: Token
         in: body
         name: request
         required: true
         schema:
-          $ref: '#/definitions/main.patchOrderRequest'
-      produces:
-      - application/json
+          $ref: '#/definitions/main.refreshRequest'
       responses:
         "200":
           description: OK
           schema:
-            $ref: '#/definitions/main.OrderResponse'
+            additionalProperties: true
+            type: object
         "400":
           description: Bad Request
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      summary: Rotate a refresh token
+      tags:
+      - auth
+  /v1/dishes:
+    get:
+      parameters:
+      - description: Fasting
+        in: query
+        name: fasting
+        type: boolean
+      - description: Available
+        in: query
+        name: available
+        type: boolean
+      - description: name, price, -price
+        in: query
+        name: sort
+        type: string
+      - description: Page
+        in: query
+        name: page
+        type: integer
+      - description: Max 100
+        in: query
+        name: limit
+        type: integer
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      summary: List dishes
+      tags:
+      - dishes
+    post:
+      parameters:
+      - description: Dish
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/main.createDishRequest'
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/menu.Dish'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      security:
+      - bearerAuth: []
+      summary: Add a dish
+      tags:
+      - dishes
+  /v1/dishes/{id}:
+    get:
+      parameters:
+      - description: ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/menu.Dish'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      summary: Fetch one dish
+      tags:
+      - dishes
+    patch:
+      parameters:
+      - description: ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Changes
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/main.patchDishRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/menu.Dish'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "403":
+          description: Forbidden
           schema:
             $ref: '#/definitions/main.ErrorResponse'
         "404":
           description: Not Found
           schema:
             $ref: '#/definitions/main.ErrorResponse'
-        "409":
-          description: Conflict
+        "422":
+          description: Unprocessable Entity
           schema:
             $ref: '#/definitions/main.ErrorResponse'
-      summary: Update order status
+      security:
+      - bearerAuth: []
+      summary: Edit your own dish
+      tags:
+      - dishes
+  /v1/dishes/{id}/image:
+    get:
+      parameters:
+      - description: ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            type: file
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      summary: Fetch a dish image
+      tags:
+      - dishes
+    post:
+      parameters:
+      - description: ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: JPEG, PNG or WebP
+        in: formData
+        name: image
+        required: true
+        type: file
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/menu.Dish'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      security:
+      - bearerAuth: []
+      summary: Upload a dish image
+      tags:
+      - dishes
+  /v1/healthcheck:
+    get:
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+      summary: Health check
+      tags:
+      - system
+  /v1/orders:
+    get:
+      parameters:
+      - description: Status
+        in: query
+        name: status
+        type: string
+      - description: Page
+        in: query
+        name: page
+        type: integer
+      - description: Max 100
+        in: query
+        name: limit
+        type: integer
+      responses:
+        "200":
+          description: OK
+          schema:
+            additionalProperties: true
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      security:
+      - bearerAuth: []
+      summary: List your orders
       tags:
       - orders
+    post:
+      parameters:
+      - description: Order
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/main.createOrderRequest'
+      responses:
+        "201":
+          description: Created
+          schema:
+            $ref: '#/definitions/order.Order'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "403":
+          description: Forbidden
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "429":
+          description: Too Many Requests
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      security:
+      - bearerAuth: []
+      summary: Place an order
+      tags:
+      - orders
+  /v1/orders/{id}:
+    get:
+      parameters:
+      - description: ID
+        in: path
+        name: id
+        required: true
+        type: string
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/order.Order'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      security:
+      - bearerAuth: []
+      summary: Fetch one order
+      tags:
+      - orders
+    patch:
+      parameters:
+      - description: ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Status
+        in: body
+        name: request
+        required: true
+        schema:
+          $ref: '#/definitions/main.updateOrderRequest'
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/order.Order'
+        "400":
+          description: Bad Request
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "422":
+          description: Unprocessable Entity
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      security:
+      - bearerAuth: []
+      summary: Change an order status
+      tags:
+      - orders
+  /v1/orders/{id}/stream:
+    get:
+      parameters:
+      - description: Order ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: From POST /v1/stream/ticket
+        in: query
+        name: ticket
+        required: true
+        type: string
+      responses:
+        "101":
+          description: switching protocols
+          schema:
+            type: string
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+        "404":
+          description: Not Found
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      summary: Live order status (WebSocket)
+      tags:
+      - stream
+  /v1/stream/ticket:
+    post:
+      responses:
+        "201":
+          description: Created
+          schema:
+            additionalProperties: true
+            type: object
+        "401":
+          description: Unauthorized
+          schema:
+            $ref: '#/definitions/main.ErrorResponse'
+      security:
+      - bearerAuth: []
+      summary: Get a single-use WebSocket ticket
+      tags:
+      - stream
+securityDefinitions:
+  bearerAuth:
+    in: header
+    name: Authorization
+    type: apiKey
 swagger: "2.0"
